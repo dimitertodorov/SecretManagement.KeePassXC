@@ -578,7 +578,22 @@ function Get-SecretInfo {
     & $walk $node ''
     $xml = $null
 
-    foreach ($i in @($found | Where-Object { $_.Name -like $Filter } | Sort-Object Name)) {
+    # KeePassXC allows several entries with one title in a group; SecretManagement refuses a listing
+    # with a repeated name. Keep the first, which is also the one keepassxc-cli opens by path.
+    $seen   = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    $unique = [Collections.Generic.List[object]]::new()
+    $extra  = [ordered]@{}
+    foreach ($i in $found) {
+        if ($i.Name -notlike $Filter) { continue }
+        if ($seen.Add($i.Name)) { $unique.Add($i) }
+        else { $extra[$i.Name.ToLowerInvariant()] = 1 + [int]$extra[$i.Name.ToLowerInvariant()] }
+    }
+    foreach ($k in $extra.Keys) {
+        $first = ($unique | Where-Object { $_.Name -eq $k } | Select-Object -First 1).Name
+        Write-Warning "Vault '$VaultName': $($extra[$k] + 1) entries are named '$first'. Only the first is listed and can be read; rename the others in KeePassXC to reach them."
+    }
+
+    foreach ($i in @($unique | Sort-Object Name)) {
         $meta = [Collections.Generic.Dictionary[string, object]]::new()
         $meta['EntryPath'] = if ($cfg.Group) { "$($cfg.Group)/$($i.Name)" } else { $i.Name }
         if ($i.UserName) { $meta['UserName'] = $i.UserName }

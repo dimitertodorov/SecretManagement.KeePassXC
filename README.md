@@ -169,6 +169,9 @@ aren't plain JSON are tagged:
 - `Set-Secret` on an existing entry edits it in place, so KeePassXC keeps its history. It replaces the
   entry's **Notes** with the type marker. Changing a credential to another type keeps the old user name,
   but the marker decides the type when the secret is read.
+- KeePassXC lets several entries in one group share a title, which gives them the same secret name.
+  `Get-SecretInfo` lists such a name once and warns about it. Only the first entry can be read or
+  changed, so rename the others in KeePassXC. This mostly shows up with `Group = ''`.
 - `Remove-Secret` moves the entry to the Recycle Bin, as KeePassXC does.
 - `Get-SecretInfo` unlocks the database once and reads an in-memory XML export. That export briefly holds
   every value in process memory, but only titles, user names, URLs, notes and times are kept from it.

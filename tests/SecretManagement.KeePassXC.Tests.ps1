@@ -477,6 +477,37 @@ Describe 'Root group vault' {
     }
 }
 
+Describe 'Entries that share a title' {
+    BeforeAll {
+        $db  = Join-Path $script:Root 'twins.kdbx'
+        $key = Join-Path $script:Root 'twins.keyx'
+        $null = Invoke-TestCli @('db-create', '--decryption-time', '100', '--set-key-file', $key, $db)
+        $vault = Register-TestVault 'twins' @{ Path = $db; KeyFile = $key }
+        Set-Secret -Vault $vault -Name 'a/twin' -Secret 'first'
+        Set-Secret -Vault $vault -Name 'b/twin' -Secret 'second'
+        Set-Secret -Vault $vault -Name 'a/solo' -Secret 'alone'
+        # The CLI won't add a second entry with a taken title, but it will move one in, as the app does.
+        $null = Invoke-TestCli @('mv', '--key-file', $key, '--no-password', $db, 'SecretManagement/b/twin', 'SecretManagement/a')
+    }
+
+    It 'lists the name once and warns about it' {
+        $info = @(Get-SecretInfo -Vault $vault -WarningVariable warned -WarningAction SilentlyContinue)
+        @($info.Name | Sort-Object) | Should -Be @('a/solo', 'a/twin')
+        @($warned).Count | Should -Be 1
+        "$warned" | Should -BeLike "*2 entries are named 'a/twin'*"
+    }
+
+    It 'reads the first of them' {
+        Get-Secret -Vault $vault -Name 'a/twin' -AsPlainText | Should -BeExactly 'first'
+    }
+
+    It 'stays quiet when the filter leaves them out' {
+        $info = @(Get-SecretInfo -Vault $vault -Name 'a/s*' -WarningVariable warned -WarningAction SilentlyContinue)
+        $info.Name | Should -Be @('a/solo')
+        @($warned).Count | Should -Be 0
+    }
+}
+
 Describe 'Fresh database from db-create' {
     BeforeAll {
         $db  = Join-Path $script:Root 'fresh.kdbx'
