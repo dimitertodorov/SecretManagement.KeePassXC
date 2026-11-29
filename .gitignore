@@ -4,3 +4,6 @@ Thumbs.db
 .~lock.*
 testResults.xml
 out/
+# The YubiKey fixture is tied to the key that made it, so each machine keeps its own.
+tests/fixtures/password-yubikey.kdbx
+tests/fixtures/password-yubikey.pw

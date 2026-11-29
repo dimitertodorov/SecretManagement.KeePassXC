@@ -210,7 +210,8 @@ To rebuild the CLI-made fixtures, run `./tests/fixtures/New-Fixtures.ps1 -Force`
 
 `keepassxc-cli` can't add a YubiKey, so the YubiKey fixture needs one manual step. Run
 `./tests/fixtures/New-Fixtures.ps1 -Name password-yubikey` and follow the printed instructions: in KeePassXC,
-open **Database Security** and add **YubiKey Challenge-Response** on slot 2. Its tests are skipped unless the
+open **Database Security** and add **YubiKey Challenge-Response** on slot 2. The result only opens with
+your key, so it is git-ignored and each machine makes its own. Its tests are skipped unless the
 file exists and `$env:KPXC_TEST_YUBIKEY` is set (`'2'`, or `'2:<serial>'` to pin a key):
 
 ```powershell
