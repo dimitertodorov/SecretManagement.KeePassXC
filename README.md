@@ -1,5 +1,7 @@
 # SecretManagement.KeePassXC
 
+[![Test](https://github.com/dimitertodorov/SecretManagement.KeePassXC/actions/workflows/test.yml/badge.svg)](https://github.com/dimitertodorov/SecretManagement.KeePassXC/actions/workflows/test.yml)
+
 A [SecretManagement](https://github.com/PowerShell/SecretManagement) extension vault that reads and writes
 secrets in a KeePassXC database through `keepassxc-cli`. It works with any mix of key file, password and
 YubiKey challenge-response.
@@ -221,9 +223,38 @@ $env:KPXC_TEST_YUBIKEY = '2'; Invoke-Pester ./tests -Output Detailed
 The tests register vaults under random `KpxcTest*` names and unregister them afterwards. Your default vault
 is left unchanged.
 
+## CI
+
+[`test.yml`](.github/workflows/test.yml) runs on every push to `main`, on pull requests, and by hand. It runs
+the Pester suite on Ubuntu, Windows and macOS against the KeePassXC each OS's package manager installs
+(Chocolatey, Homebrew, apt), plus PSScriptAnalyzer. While the repository is private, macOS is left out
+unless you start the workflow by hand with **Include macOS**, because private macOS minutes cost ten times as
+much. Once the repository is public, every OS runs on every push at no cost. The YubiKey tests never run in
+CI. The `PasswordCache` tests run on Windows and macOS, and are skipped on the Linux runner, which has no
+Secret Service.
+
 ## Releasing
 
-Releases are published from a local machine with [`Build.ps1`](Build.ps1), not from CI.
+Push a tag `v<ModuleVersion>` on a commit that is on `main`, and [`release.yml`](.github/workflows/release.yml)
+does the rest:
+
+```powershell
+git tag -a v0.1.0 -m 'SecretManagement.KeePassXC 0.1.0'
+git push origin v0.1.0
+```
+
+1. It runs the whole test workflow.
+2. It checks that the tag matches `ModuleVersion`, then runs `Build.ps1 -SkipTests` to stage, analyze and
+   smoke-test the package.
+3. It creates a GitHub release named after the tag, with the package zip and the `CHANGELOG.md` section as
+   its notes.
+4. It publishes to the PowerShell Gallery only when the repository is public, the `PSGALLERY_API_KEY`
+   repository secret is set, the tag isn't a prerelease (`v0.2.0-beta1`), and that version isn't on the
+   gallery yet.
+
+A tag with a suffix such as `v0.2.0-beta1` makes a GitHub prerelease and is never published to the gallery.
+
+You can also release from your own machine with [`Build.ps1`](Build.ps1):
 
 ```powershell
 ./Build.ps1                                   # dry run: checks, tests, package, install test
@@ -238,10 +269,11 @@ fixture database by module name.
 `-Publish` also requires a clean tree on `main` that matches `origin/main`, a version that isn't on the
 gallery or tagged yet, and passing tests. It asks before publishing, reads the API key with
 `Get-Secret -Name PSGalleryApiKey` (`-ApiKeySecret` and `-ApiKeyVault` change where from), and tags the
-commit locally. Push the tag yourself with `git push origin v<version>`.
+commit locally. When you push that tag, the release workflow creates the GitHub release and sees that the
+version is already on the gallery, so it doesn't publish again.
 
-To release: bump `ModuleVersion` in both manifests, add a `## <version>` section to `CHANGELOG.md`, commit
-and push, then run the two commands above.
+Either way, first bump `ModuleVersion` in both manifests, add a `## <version>` section to `CHANGELOG.md`, and
+commit and push.
 
 ## License
 

@@ -1,0 +1,57 @@
+name: Set up KeePassXC and PowerShell modules
+description: Installs keepassxc-cli for the runner's OS, then SecretManagement, Pester and (optionally) PSScriptAnalyzer.
+
+inputs:
+  keepassxc:
+    description: Install KeePassXC.
+    default: 'true'
+  analyzer:
+    description: Also install PSScriptAnalyzer.
+    default: 'false'
+
+runs:
+  using: composite
+  steps:
+    - name: Install KeePassXC (Windows)
+      if: inputs.keepassxc == 'true' && runner.os == 'Windows'
+      shell: pwsh
+      run: choco install keepassxc --yes --no-progress
+
+    - name: Install KeePassXC (macOS)
+      if: inputs.keepassxc == 'true' && runner.os == 'macOS'
+      shell: bash
+      run: brew install --cask keepassxc
+
+    - name: Install KeePassXC (Linux)
+      if: inputs.keepassxc == 'true' && runner.os == 'Linux'
+      shell: bash
+      run: |
+        sudo apt-get update -qq
+        # Newer Ubuntu splits the package; -minimal has keepassxc-cli without the GUI extras.
+        sudo apt-get install -y -qq keepassxc-minimal || sudo apt-get install -y -qq keepassxc
+
+    - name: Show keepassxc-cli version
+      if: inputs.keepassxc == 'true'
+      shell: pwsh
+      run: |
+        $cli = (Get-Command keepassxc-cli -CommandType Application -ErrorAction Ignore | Select-Object -First 1)?.Source
+        if (-not $cli) {
+            $cli = @("$env:ProgramFiles\KeePassXC\keepassxc-cli.exe", '/Applications/KeePassXC.app/Contents/MacOS/keepassxc-cli') |
+                Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -First 1
+        }
+        if (-not $cli) { throw 'keepassxc-cli not found after install.' }
+        "keepassxc-cli: $cli"
+        & $cli --version
+
+    - name: Install PowerShell modules
+      shell: pwsh
+      env:
+        WITH_ANALYZER: ${{ inputs.analyzer }}
+      run: |
+        $ErrorActionPreference = 'Stop'
+        Set-PSResourceRepository -Name PSGallery -Trusted
+        Install-PSResource -Name Microsoft.PowerShell.SecretManagement -Version 1.1.2 -Repository PSGallery -Quiet
+        Install-PSResource -Name Pester -Version 5.7.1 -Repository PSGallery -Quiet
+        if ($env:WITH_ANALYZER -eq 'true') { Install-PSResource -Name PSScriptAnalyzer -Repository PSGallery -Quiet }
+        Get-InstalledPSResource Microsoft.PowerShell.SecretManagement, Pester, PSScriptAnalyzer -ErrorAction Ignore |
+            Format-Table Name, Version -AutoSize

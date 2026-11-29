@@ -1,0 +1,125 @@
+name: Release
+
+# Push a tag v<ModuleVersion> (for example v0.1.0) on a commit that is on main.
+#   - Runs the full test workflow first.
+#   - Packages the module with Build.ps1 (dry run: stage, analyze, smoke-test the package).
+#   - Creates a GitHub release with the package zip and the CHANGELOG section as notes.
+#   - Publishes to the PowerShell Gallery when the repository is public, the PSGALLERY_API_KEY
+#     secret is set, the tag is not a prerelease (v1.2.3-beta1) and the version isn't there yet
+#     (for example because Build.ps1 -Publish already published it from your machine).
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    uses: ./.github/workflows/test.yml
+
+  release:
+    needs: test
+    # Build.ps1 is the same script used locally on Windows.
+    runs-on: windows-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    env:
+      PSGALLERY_API_KEY: ${{ secrets.PSGALLERY_API_KEY }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: ./.github/actions/setup
+        with:
+          analyzer: 'true'
+
+      - name: Check the tag
+        id: version
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tag = $env:GITHUB_REF_NAME
+          $version = "$((Import-PowerShellDataFile ./SecretManagement.KeePassXC.psd1).ModuleVersion)"
+          if ($tag -notmatch '^v(\d+\.\d+\.\d+)(-[0-9A-Za-z.]+)?$') { throw "Tag '$tag' is not v<major>.<minor>.<patch>[-prerelease]." }
+          if ($Matches[1] -ne $version) { throw "Tag '$tag' does not match ModuleVersion $version in SecretManagement.KeePassXC.psd1." }
+          $prerelease = [bool]$Matches[2]
+
+          git merge-base --is-ancestor HEAD origin/main
+          if ($LASTEXITCODE -ne 0) { throw "The tagged commit is not on main." }
+
+          $onGallery = [bool](Find-PSResource -Name SecretManagement.KeePassXC -Version $version -Repository PSGallery -ErrorAction SilentlyContinue)
+          "version=$version"                                  >> $env:GITHUB_OUTPUT
+          "prerelease=$($prerelease.ToString().ToLower())"    >> $env:GITHUB_OUTPUT
+          "on_gallery=$($onGallery.ToString().ToLower())"     >> $env:GITHUB_OUTPUT
+          "Version $version, prerelease: $prerelease, already on the gallery: $onGallery"
+
+      - name: Build and smoke-test the package
+        shell: pwsh
+        # The test job already ran the suite on every OS.
+        run: ./Build.ps1 -SkipTests
+
+      - name: Zip the package and release notes
+        id: package
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $zip = "out/SecretManagement.KeePassXC-$env:VERSION.zip"
+          Compress-Archive -Path out/SecretManagement.KeePassXC -DestinationPath $zip
+          $changelog = Get-Content CHANGELOG.md -Raw -Encoding utf8
+          $section = [regex]::Match($changelog, '(?ms)^## ' + [regex]::Escape($env:VERSION) + '\s*$(.*?)(?=^## |\z)')
+          $notes = $section.Groups[1].Value.Trim()
+          $notes += "`n`n**Install:** ``Install-PSResource SecretManagement.KeePassXC -Version $env:VERSION``, or unzip the attached package into a folder on ``PSModulePath``."
+          Set-Content out/release-notes.md $notes -Encoding utf8
+          "zip=$zip" >> $env:GITHUB_OUTPUT
+
+      - name: Create the GitHub release
+        shell: pwsh
+        env:
+          ZIP: ${{ steps.package.outputs.zip }}
+          VERSION: ${{ steps.version.outputs.version }}
+          PRERELEASE: ${{ steps.version.outputs.prerelease }}
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -eq 0) {
+              # Re-run of the workflow: refresh the asset.
+              gh release upload $tag $env:ZIP --clobber
+          }
+          else {
+              $flags = @('--verify-tag', '--title', "SecretManagement.KeePassXC $env:VERSION", '--notes-file', 'out/release-notes.md')
+              if ($env:PRERELEASE -eq 'true') { $flags += '--prerelease' }
+              gh release create $tag $env:ZIP @flags
+          }
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Publish to the PowerShell Gallery
+        if: >-
+          steps.version.outputs.prerelease == 'false' &&
+          steps.version.outputs.on_gallery == 'false' &&
+          !github.event.repository.private &&
+          env.PSGALLERY_API_KEY != ''
+        shell: pwsh
+        run: Publish-PSResource -Path out/SecretManagement.KeePassXC -Repository PSGallery -ApiKey $env:PSGALLERY_API_KEY
+
+      - name: Summary
+        if: always()
+        shell: pwsh
+        env:
+          PRERELEASE: ${{ steps.version.outputs.prerelease }}
+          ON_GALLERY: ${{ steps.version.outputs.on_gallery }}
+          PRIVATE: ${{ github.event.repository.private }}
+        run: |
+          $gallery =
+              if ($env:PRERELEASE -eq 'true') { 'skipped: prerelease tag' }
+              elseif ($env:ON_GALLERY -eq 'true') { 'skipped: this version is already on the gallery' }
+              elseif ($env:PRIVATE -eq 'true') { 'skipped: the repository is private' }
+              elseif (-not $env:PSGALLERY_API_KEY) { 'skipped: no PSGALLERY_API_KEY secret' }
+              else { 'published (if the step above succeeded)' }
+          "### $env:GITHUB_REF_NAME`n`n- GitHub release: created or updated`n- PowerShell Gallery: $gallery" >> $env:GITHUB_STEP_SUMMARY

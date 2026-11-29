@@ -145,7 +145,14 @@ Describe 'Module' {
 
     It 'registers a vault without changing the default vault' {
         $null = Register-TestVault 'register-check' (Get-FixtureParams 'key-only')
-        @(Get-SecretVault | Where-Object IsDefault | ForEach-Object Name) | Should -Be $script:DefaultBefore
+        $defaultNow = @(Get-SecretVault | Where-Object IsDefault | ForEach-Object Name)
+        if ($script:DefaultBefore.Count) {
+            $defaultNow | Should -Be $script:DefaultBefore
+        }
+        else {
+            # With no vaults at all (a fresh CI runner) SecretManagement makes the first one the default.
+            @($defaultNow | Where-Object { $_ -notlike "$($script:Prefix)-*" }).Count | Should -Be 0
+        }
     }
 }
 

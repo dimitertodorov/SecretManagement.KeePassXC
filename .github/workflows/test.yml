@@ -1,0 +1,85 @@
+name: Test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      all_os:
+        description: Include macOS while the repository is private (private macOS minutes cost 10x)
+        type: boolean
+        default: false
+  workflow_call:
+    inputs:
+      all_os:
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+env:
+  # keepassxc-cli links Qt; no display on the runners.
+  QT_QPA_PLATFORM: offscreen
+
+jobs:
+  test:
+    name: Pester (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        # Public repositories get every OS free. While private, macOS runs only when asked for.
+        os: ${{ fromJSON((github.event.repository.private && !inputs.all_os) && '["ubuntu-latest","windows-latest"]' || '["ubuntu-latest","windows-latest","macos-latest"]') }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ./.github/actions/setup
+
+      - name: Run Pester
+        shell: pwsh
+        run: |
+          Import-Module Pester -RequiredVersion 5.7.1
+          $c = New-PesterConfiguration
+          $c.Run.Path = './tests'
+          $c.Run.Exit = $true
+          $c.Output.Verbosity = 'Detailed'
+          $c.Output.CIFormat = 'GithubActions'
+          $c.TestResult.Enabled = $true
+          $c.TestResult.OutputFormat = 'JUnitXml'
+          $c.TestResult.OutputPath = 'testResults.xml'
+          Invoke-Pester -Configuration $c
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results-${{ matrix.os }}
+          path: testResults.xml
+          if-no-files-found: ignore
+
+  analyze:
+    name: PSScriptAnalyzer
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ./.github/actions/setup
+        with:
+          keepassxc: 'false'
+          analyzer: 'true'
+
+      - name: Analyze
+        shell: pwsh
+        run: |
+          # Same check as Build.ps1 and the gallery: errors fail, warnings are reported.
+          $findings = @(Invoke-ScriptAnalyzer -Path ./SecretManagement.KeePassXC.Extension -Recurse -Settings ./PSScriptAnalyzerSettings.psd1)
+          foreach ($f in $findings) {
+              $level = if ($f.Severity -eq 'Error') { 'error' } else { 'warning' }
+              "::$level file=$($f.ScriptPath -replace [regex]::Escape("$PWD/"), ''),line=$($f.Line)::$($f.RuleName): $($f.Message)"
+          }
+          "$($findings.Count) finding(s)."
+          if (@($findings | Where-Object Severity -eq 'Error').Count) { exit 1 }
