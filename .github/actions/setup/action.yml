@@ -41,7 +41,17 @@ runs:
         }
         if (-not $cli) { throw 'keepassxc-cli not found after install.' }
         "keepassxc-cli: $cli"
-        & $cli --version
+        # Run it the way the module does: stdin redirected and closed. Left on the runner's open
+        # stdin, keepassxc-cli on Windows can wait forever. The timeout makes sure this never hangs.
+        $psi = [Diagnostics.ProcessStartInfo]::new($cli)
+        $psi.ArgumentList.Add('--version')
+        $psi.RedirectStandardInput = $true; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
+        $psi.UseShellExecute = $false
+        $p = [Diagnostics.Process]::Start($psi)
+        $p.StandardInput.Close()
+        $out = $p.StandardOutput.ReadToEndAsync()
+        if (-not $p.WaitForExit(30000)) { $p.Kill($true); throw 'keepassxc-cli --version did not finish within 30 s.' }
+        "version: $($out.Result.Trim())"
 
     - name: Install PowerShell modules
       shell: pwsh
