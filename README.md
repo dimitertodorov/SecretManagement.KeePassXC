@@ -227,9 +227,9 @@ is left unchanged.
 
 [`test.yml`](.github/workflows/test.yml) runs on every push to `main`, on pull requests, and by hand. It runs
 the Pester suite on Ubuntu, Windows and macOS against the KeePassXC each OS's package manager installs
-(Chocolatey, Homebrew, apt), plus PSScriptAnalyzer. While the repository is private, macOS is left out
-unless you start the workflow by hand with **Include macOS**, because private macOS minutes cost ten times as
-much. Once the repository is public, every OS runs on every push at no cost. The YubiKey tests never run in
+(Chocolatey, Homebrew, apt), plus PSScriptAnalyzer. Public repositories run every OS at no cost. If the
+repository is ever private again, macOS is left out unless you start the workflow by hand with
+**Include macOS**, because private macOS minutes cost ten times as much. The YubiKey tests never run in
 CI. The `PasswordCache` tests run on Windows and macOS, and are skipped on the Linux runner, which has no
 Secret Service.
 

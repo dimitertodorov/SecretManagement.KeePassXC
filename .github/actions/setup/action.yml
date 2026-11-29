@@ -49,9 +49,12 @@ runs:
         WITH_ANALYZER: ${{ inputs.analyzer }}
       run: |
         $ErrorActionPreference = 'Stop'
-        Set-PSResourceRepository -Name PSGallery -Trusted
-        Install-PSResource -Name Microsoft.PowerShell.SecretManagement -Version 1.1.2 -Repository PSGallery -Quiet
-        Install-PSResource -Name Pester -Version 5.7.1 -Repository PSGallery -Quiet
-        if ($env:WITH_ANALYZER -eq 'true') { Install-PSResource -Name PSScriptAnalyzer -Repository PSGallery -Quiet }
+        # On a fresh Linux/macOS runner PSResourceGet has no repository store yet, and
+        # Set-PSResourceRepository fails on that. Get-* creates it; -TrustRepository avoids Set-*.
+        $null = Get-PSResourceRepository
+        $install = @{ Repository = 'PSGallery'; TrustRepository = $true; Quiet = $true }
+        Install-PSResource -Name Microsoft.PowerShell.SecretManagement -Version 1.1.2 @install
+        Install-PSResource -Name Pester -Version 5.7.1 @install
+        if ($env:WITH_ANALYZER -eq 'true') { Install-PSResource -Name PSScriptAnalyzer @install }
         Get-InstalledPSResource Microsoft.PowerShell.SecretManagement, Pester, PSScriptAnalyzer -ErrorAction Ignore |
             Format-Table Name, Version -AutoSize
