@@ -36,6 +36,9 @@ BeforeDiscovery {
         }
     }
 
+    # PasswordCache needs the OS keystore: DPAPI on Windows, "security" on macOS, "secret-tool" on Linux.
+    $HasKeystore = $IsWindows -or [bool](Get-Command ($IsMacOS ? 'security' : 'secret-tool') -CommandType Application -ErrorAction Ignore)
+
     # Every key present on every entry, so StrictMode is happy in the It blocks.
     $Entries = foreach ($e in $manifest['entries']) {
         @{
@@ -348,6 +351,108 @@ Describe 'Locked and wrong credentials' {
         $p.KeyFile = Join-Path $script:FixtureDir 'key-only.keyx'
         $bad = Register-TestVault 'wrong-key' $p
         Test-SecretVault -Name $bad -ErrorAction SilentlyContinue | Should -BeFalse
+    }
+}
+
+Describe 'PasswordCache' -Skip:(-not $HasKeystore) {
+    BeforeAll {
+        # A new pwsh process stands in for "a later session": it has no unlocked password of its own.
+        function Invoke-NewSession([string] $Command) {
+            $exe = (Get-Process -Id $PID).Path
+            $out = & $exe -NoProfile -NonInteractive -Command $Command 2>$null
+            [string](@($out) | Select-Object -Last 1)
+        }
+        function Test-InNewSession([string] $Vault) {
+            Invoke-NewSession "Test-SecretVault -Name '$Vault' -ErrorAction SilentlyContinue"
+        }
+        function Register-CacheVault([string] $Suffix, $Cache) {
+            $p = Get-FixtureParams 'password-only' 'Unlock'
+            $p.Remove('RequirePassword')
+            if ($Cache) { $p.PasswordCache = $Cache }
+            else { $p.RequirePassword = $true }
+            Register-TestVault $Suffix $p
+        }
+        $script:CachePw = ConvertTo-SecureString (Get-FixturePassword 'password-only') -AsPlainText -Force
+    }
+
+    It 'is locked until Unlock-SecretVault, without RequirePassword being set' {
+        $vault = Register-CacheVault 'cache-locked' '1h'
+        $e = { Get-Secret -Vault $vault -Name 'string' -ErrorAction Stop } | Should -Throw -PassThru
+        "$($e.Exception.InnerException.Message)" | Should -BeLike '*locked*'
+    }
+
+    It 'lets a new session use the password after Unlock-SecretVault' {
+        $vault = Register-CacheVault 'cache-hit' '1h'
+        Unlock-SecretVault -Name $vault -Password $script:CachePw
+        Test-InNewSession $vault | Should -Be 'True'
+        Invoke-NewSession "Get-Secret -Vault '$vault' -Name 'string' -AsPlainText" |
+            Should -BeExactly (($script:Manifest['entries'] | Where-Object { $_['name'] -eq 'string' })['password'])
+    }
+
+    It 'says so with -Verbose when the cached password is used' {
+        $vault = Register-CacheVault 'cache-verbose' '1h'
+        Unlock-SecretVault -Name $vault -Password $script:CachePw
+        $exe = (Get-Process -Id $PID).Path
+        $out = (& $exe -NoProfile -NonInteractive -Command "Test-SecretVault -Name '$vault' -Verbose 4>&1 | Out-String -Width 500" 2>$null) -join "`n"
+        $out | Should -BeLike '*using the cached password*expires at*'
+        # Not when the session holds the password itself, and not without -Verbose.
+        (Test-SecretVault -Name $vault -Verbose 4>&1 | Out-String) | Should -Not -BeLike '*cached password*'
+        (& $exe -NoProfile -NonInteractive -Command "Test-SecretVault -Name '$vault' 4>&1 | Out-String" 2>$null) -join "`n" |
+            Should -Not -BeLike '*cached password*'
+    }
+
+    It 'leaves a new session locked when PasswordCache is not set' {
+        $vault = Register-CacheVault 'cache-off' $null
+        Unlock-SecretVault -Name $vault -Password $script:CachePw
+        Test-SecretVault -Name $vault | Should -BeTrue
+        Test-InNewSession $vault | Should -Be 'False'
+    }
+
+    It 'expires' {
+        $vault = Register-CacheVault 'cache-expiry' '2s'
+        Unlock-SecretVault -Name $vault -Password $script:CachePw
+        Start-Sleep -Seconds 3
+        Test-InNewSession $vault | Should -Be 'False'
+    }
+
+    It 'is cleared by a failed Unlock-SecretVault' {
+        $vault = Register-CacheVault 'cache-relock' '1h'
+        Unlock-SecretVault -Name $vault -Password $script:CachePw
+        { Unlock-SecretVault -Name $vault -Password (ConvertTo-SecureString 'wrong' -AsPlainText -Force) -ErrorAction Stop } | Should -Throw
+        Test-InNewSession $vault | Should -Be 'False'
+    }
+
+    It 'is cleared by Unregister-SecretVault' {
+        $vault = Register-CacheVault 'cache-unreg' '1h'
+        $params = @{}
+        $vp = (Get-SecretVault -Name $vault).VaultParameters
+        foreach ($k in $vp.Keys) { $params[$k] = $vp[$k] }
+        Unlock-SecretVault -Name $vault -Password $script:CachePw
+        Unregister-SecretVault -Name $vault
+        Register-SecretVault -Name $vault -ModuleName $script:ModuleDir -VaultParameters $params
+        Test-InNewSession $vault | Should -Be 'False'
+    }
+
+    It 'rejects a value that is not a time span' {
+        foreach ($bad in 'soon', '8', '0h') {
+            $vault = Register-CacheVault "cache-bad-$bad" $bad
+            $e = { Get-Secret -Vault $vault -Name 'string' -ErrorAction Stop } | Should -Throw -PassThru
+            "$($e.Exception.InnerException.Message)" | Should -BeLike '*PasswordCache must be a time span*'
+        }
+    }
+
+    It 'does not write the password to disk in the clear' -Skip:(-not $IsWindows) {
+        $vault = Register-CacheVault 'cache-disk' '1h'
+        Unlock-SecretVault -Name $vault -Password $script:CachePw
+        $ext = Import-Module (Join-Path $script:ModuleDir 'SecretManagement.KeePassXC.Extension') -PassThru -Force
+        try { $file = & $ext { param($v) Get-CacheFile (Get-CacheId $v) } $vault }
+        finally { Remove-Module $ext -Force }
+        $file | Should -Exist
+        $raw = [IO.File]::ReadAllBytes($file)
+        $pw = Get-FixturePassword 'password-only'
+        foreach ($enc in [Text.Encoding]::UTF8, [Text.Encoding]::Unicode) {
+            $enc.GetString($raw) | Should -Not -BeLike "*$pw*"
+        }
     }
 }
 

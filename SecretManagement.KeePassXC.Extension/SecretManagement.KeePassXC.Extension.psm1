@@ -15,7 +15,9 @@
         YubiKey          Challenge-response slot, optionally with a serial: "2" or "2:12345678".
         RequirePassword  $true when the database has a password but no PasswordFile: run
                          Unlock-SecretVault once per session to supply it.
-        Group            Group that holds the secrets. Default "SecretManagement"; "" is the root.
+        PasswordCache    Opt-in. How long Unlock-SecretVault keeps the password in the OS keystore
+                         for later sessions: "30m", "8h", "1d" or "08:00:00". Implies RequirePassword.
+        Group           Group that holds the secrets. Default "SecretManagement"; "" is the root.
         CliPath          keepassxc-cli to use. Default: PATH, then the usual install folders.
 
     See README.md for how entries map to secret types.
@@ -28,6 +30,8 @@ $script:TypeMarker    = 'SecretManagement-Type'
 $script:DefaultGroup  = 'SecretManagement'
 # Passwords given to Unlock-SecretVault, by vault name. Kept for the session only.
 $script:VaultPasswords = @{}
+# Service name of PasswordCache entries in the OS keystore, and folder name of the Windows cache.
+$script:CacheService   = 'SecretManagement.KeePassXC'
 
 # ---------- configuration ----------
 
@@ -66,9 +70,36 @@ function Test-Truthy($Value) {
     [string]$Value -in 'true', '1', 'yes', '$true'
 }
 
+function ConvertTo-CacheSpan($Value) {
+    if ($null -eq $Value -or [string]::IsNullOrWhiteSpace([string]$Value)) { return $null }
+    $text = ([string]$Value).Trim()
+    $span = $null
+    if ($text -match '^(\d+)\s*([smhd])$') {
+        $n = [double]$Matches[1]
+        $span = switch ($Matches[2]) {
+            's' { [timespan]::FromSeconds($n) }
+            'm' { [timespan]::FromMinutes($n) }
+            'h' { [timespan]::FromHours($n) }
+            'd' { [timespan]::FromDays($n) }
+        }
+    }
+    elseif ($text -notmatch '^\d+$') {
+        # A bare number is refused: TimeSpan would read it as days.
+        $parsed = [timespan]::Zero
+        if ([timespan]::TryParse($text, [cultureinfo]::InvariantCulture, [ref]$parsed)) { $span = $parsed }
+    }
+    if ($null -eq $span -or $span -le [timespan]::Zero) {
+        throw "PasswordCache must be a time span such as '30m', '8h', '1d' or '08:00:00', got '$Value'."
+    }
+    $span
+}
+
 function Get-VaultConfig([string] $VaultName, [hashtable] $AdditionalParameters) {
     $p = if ($AdditionalParameters) { $AdditionalParameters } else { @{} }
+    # SecretManagement passes the caller's -Verbose here, not as a common parameter.
+    $script:VerbosePreference = if (Test-Truthy $p['Verbose']) { 'Continue' } else { 'SilentlyContinue' }
     if (-not $p['Path']) { throw "Vault '$VaultName' has no 'Path' vault parameter." }
+    $cacheSpan = ConvertTo-CacheSpan $p['PasswordCache']
 
     $cfg = [pscustomobject]@{
         VaultName       = $VaultName
@@ -77,8 +108,10 @@ function Get-VaultConfig([string] $VaultName, [hashtable] $AdditionalParameters)
         KeyFile         = Resolve-KpPath $p['KeyFile'] 'KeyFile'
         PasswordFile    = Resolve-KpPath $p['PasswordFile'] 'PasswordFile'
         YubiKey         = if ($p['YubiKey']) { [string]$p['YubiKey'] } else { $null }
-        RequirePassword = Test-Truthy $p['RequirePassword']
-        Group           = if ($p.ContainsKey('Group') -and $null -ne $p['Group']) { ([string]$p['Group']).Trim('/') } else { $script:DefaultGroup }
+        # A cached password is still a password: without one the vault is locked, not password-less.
+        RequirePassword = (Test-Truthy $p['RequirePassword']) -or ($null -ne $cacheSpan)
+        PasswordCache   = $cacheSpan
+        Group          = if ($p.ContainsKey('Group') -and $null -ne $p['Group']) { ([string]$p['Group']).Trim('/') } else { $script:DefaultGroup }
     }
     if ($cfg.YubiKey -and $cfg.YubiKey -notmatch '^[12](:\d+)?$') {
         throw "Vault '$VaultName': YubiKey must look like '2' or '2:<serial>', got '$($cfg.YubiKey)'."
@@ -99,10 +132,164 @@ function Get-DbPassword($Cfg) {
         if ([string]::IsNullOrEmpty($line)) { throw "Password file is empty: $($Cfg.PasswordFile)" }
         return $line
     }
+    if ($Cfg.PasswordCache) {
+        $cached = Read-PasswordCache $Cfg
+        if (-not [string]::IsNullOrEmpty($cached)) { return $cached }
+    }
     if ($Cfg.RequirePassword) {
         throw "Vault '$($Cfg.VaultName)' is locked. Run: Unlock-SecretVault -Name '$($Cfg.VaultName)'"
     }
     $null
+}
+
+# ---------- password cache (opt-in, PasswordCache vault parameter) ----------
+#
+# Unlock-SecretVault stores { expires, path, password } in the per-user OS keystore:
+#   Windows  a DPAPI-protected file under %LOCALAPPDATA%\SecretManagement.KeePassXC
+#   macOS    a login Keychain item, through the "security" tool
+#   Linux    a Secret Service item (GNOME Keyring, KWallet), through "secret-tool"
+# The password reaches those tools on stdin, never on a command line. The expiry is checked
+# when the entry is read: it limits how long this module uses the entry, not who can read it.
+
+function Get-CacheId([string] $VaultName) {
+    $hash = [Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($VaultName.ToLowerInvariant()))
+    [Convert]::ToHexString($hash).Substring(0, 32).ToLowerInvariant()
+}
+
+function Get-CacheBackend {
+    if ($IsWindows) { return [pscustomobject]@{ Kind = 'Dpapi'; Tool = $null } }
+    $kind, $name = if ($IsMacOS) { 'Keychain', 'security' } else { 'SecretService', 'secret-tool' }
+    $cmd = Get-Command $name -CommandType Application -ErrorAction Ignore | Select-Object -First 1
+    if ($cmd) { [pscustomobject]@{ Kind = $kind; Tool = $cmd.Source } }
+}
+
+function Get-CacheFile([string] $Id) {
+    Join-Path (Join-Path $env:LOCALAPPDATA $script:CacheService) "$Id.bin"
+}
+
+function Invoke-KeystoreTool([string] $Exe, [string[]] $Arguments, [string] $StdIn) {
+    $psi = [Diagnostics.ProcessStartInfo]::new($Exe)
+    foreach ($a in $Arguments) { $psi.ArgumentList.Add($a) }
+    $psi.RedirectStandardInput  = $true
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError  = $true
+    $psi.UseShellExecute        = $false
+    $psi.CreateNoWindow         = $true
+    $psi.StandardInputEncoding  = [Text.UTF8Encoding]::new($false)
+
+    $proc = [Diagnostics.Process]::Start($psi)
+    try {
+        $outTask = $proc.StandardOutput.ReadToEndAsync()
+        $null = $proc.StandardError.ReadToEndAsync()
+        if ($StdIn) { $proc.StandardInput.Write($StdIn) }
+        $proc.StandardInput.Close()
+        # A keystore with no session to talk to can wait for a prompt nobody will see.
+        if (-not $proc.WaitForExit(15000)) {
+            try { $proc.Kill() } catch { }
+            return [pscustomobject]@{ ExitCode = -1; Out = '' }
+        }
+        [pscustomobject]@{ ExitCode = $proc.ExitCode; Out = $outTask.Result }
+    }
+    finally { $proc.Dispose() }
+}
+
+function Write-CacheBlob($Backend, [string] $Id, [byte[]] $Bytes) {
+    switch ($Backend.Kind) {
+        'Dpapi' {
+            $file = Get-CacheFile $Id
+            $null = New-Item -ItemType Directory -Path (Split-Path $file) -Force
+            $entropy = [Text.Encoding]::UTF8.GetBytes($Id)
+            [IO.File]::WriteAllBytes($file, [Security.Cryptography.ProtectedData]::Protect($Bytes, $entropy, 'CurrentUser'))
+        }
+        'Keychain' {
+            # "security -i" reads the command from stdin, which keeps the value out of the process list.
+            $line = "add-generic-password -U -a $Id -s $($script:CacheService) -w $([Convert]::ToBase64String($Bytes))`n"
+            $null = Invoke-KeystoreTool $Backend.Tool @('-i') $line
+        }
+        'SecretService' {
+            $null = Invoke-KeystoreTool $Backend.Tool @('store', '--label', $script:CacheService, 'service', $script:CacheService, 'account', $Id) ([Convert]::ToBase64String($Bytes))
+        }
+    }
+}
+
+function Read-CacheBlob($Backend, [string] $Id) {
+    if ($Backend.Kind -eq 'Dpapi') {
+        $file = Get-CacheFile $Id
+        if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { return $null }
+        $entropy = [Text.Encoding]::UTF8.GetBytes($Id)
+        return , [Security.Cryptography.ProtectedData]::Unprotect([IO.File]::ReadAllBytes($file), $entropy, 'CurrentUser')
+    }
+    $toolArgs = if ($Backend.Kind -eq 'Keychain') { @('find-generic-password', '-a', $Id, '-s', $script:CacheService, '-w') }
+                else { @('lookup', 'service', $script:CacheService, 'account', $Id) }
+    $r = Invoke-KeystoreTool $Backend.Tool $toolArgs
+    if ($r.ExitCode -ne 0 -or [string]::IsNullOrWhiteSpace($r.Out)) { return $null }
+    , [Convert]::FromBase64String($r.Out.Trim())
+}
+
+function Remove-CacheBlob($Backend, [string] $Id) {
+    switch ($Backend.Kind) {
+        'Dpapi'         { Remove-Item -LiteralPath (Get-CacheFile $Id) -Force -ErrorAction Ignore }
+        'Keychain'      { $null = Invoke-KeystoreTool $Backend.Tool @('delete-generic-password', '-a', $Id, '-s', $script:CacheService) }
+        'SecretService' { $null = Invoke-KeystoreTool $Backend.Tool @('clear', 'service', $script:CacheService, 'account', $Id) }
+    }
+}
+
+function Remove-PasswordCache([string] $VaultName) {
+    try {
+        $backend = Get-CacheBackend
+        if ($backend) { Remove-CacheBlob $backend (Get-CacheId $VaultName) }
+    }
+    catch { Write-Verbose "Could not clear the password cache of vault '$VaultName': $($_.Exception.Message)" }
+}
+
+# Returns the cached password, or nothing when there is none, it has expired or it belongs to
+# another database. An entry that can't be used is removed.
+function Read-PasswordCache($Cfg, [switch] $Quiet) {
+    try {
+        $backend = Get-CacheBackend
+        if (-not $backend) { return $null }
+        $id = Get-CacheId $Cfg.VaultName
+        $bytes = Read-CacheBlob $backend $id
+        if ($null -eq $bytes) { return $null }
+        $data = ConvertFrom-Json ([Text.Encoding]::UTF8.GetString($bytes)) -AsHashtable
+        $expires = [DateTimeOffset]::FromUnixTimeSeconds([long]$data['expires'])
+        $why = if ([string]$data['path'] -ne $Cfg.Path) { 'is for another database' }
+               elseif ($expires -le [DateTimeOffset]::UtcNow) { "expired at $($expires.LocalDateTime.ToString('g'))" }
+        if ($why) {
+            Remove-CacheBlob $backend $id
+            if (-not $Quiet) { Write-Verbose "Vault '$($Cfg.VaultName)': the cached password $why and was removed." }
+            return $null
+        }
+        if (-not $Quiet) {
+            Write-Verbose "Vault '$($Cfg.VaultName)': using the cached password ($($backend.Kind)), which expires at $($expires.LocalDateTime.ToString('g'))."
+        }
+        [string]$data['password']
+    }
+    catch {
+        Write-Verbose "Could not read the password cache of vault '$($Cfg.VaultName)': $($_.Exception.Message)"
+        $null
+    }
+}
+
+# Stores the password and reads it back. $false means the keystore did not keep it.
+function Save-PasswordCache($Cfg, [string] $Password) {
+    try {
+        $backend = Get-CacheBackend
+        if (-not $backend) { return $false }
+        $json = [ordered]@{
+            expires  = [DateTimeOffset]::UtcNow.Add($Cfg.PasswordCache).ToUnixTimeSeconds()
+            path     = $Cfg.Path
+            password = $Password
+        } | ConvertTo-Json -Compress
+        Write-CacheBlob $backend (Get-CacheId $Cfg.VaultName) ([Text.Encoding]::UTF8.GetBytes($json))
+        if ((Read-PasswordCache $Cfg -Quiet) -cne $Password) { return $false }
+        Write-Verbose "Vault '$($Cfg.VaultName)': cached the password ($($backend.Kind)) for $($Cfg.PasswordCache)."
+        $true
+    }
+    catch {
+        Write-Verbose "Could not write the password cache of vault '$($Cfg.VaultName)': $($_.Exception.Message)"
+        $false
+    }
 }
 
 # ---------- keepassxc-cli ----------
@@ -139,6 +326,8 @@ function Invoke-KpCli {
     $psi.RedirectStandardOutput = $true
     $psi.RedirectStandardError  = $true
     $psi.UseShellExecute        = $false
+    # Without this, a host that has no console (an IDE, a scheduled task) flashes one per call.
+    $psi.CreateNoWindow         = $true
     $psi.StandardInputEncoding  = $utf8
     $psi.StandardOutputEncoding = $utf8
     $psi.StandardErrorEncoding  = $utf8
@@ -431,7 +620,12 @@ function Unlock-SecretVault {
     }
     catch {
         $script:VaultPasswords.Remove($VaultName)
+        # A failed unlock also drops the cached password, so it doubles as "lock now".
+        if ($AdditionalParameters -and $AdditionalParameters['PasswordCache']) { Remove-PasswordCache $VaultName }
         throw "Could not unlock vault '$VaultName': $($_.Exception.Message)"
+    }
+    if ($cfg.PasswordCache -and -not (Save-PasswordCache $cfg (ConvertTo-PlainText $Password))) {
+        Write-Warning "Vault '$VaultName': no usable OS keystore for PasswordCache, so the password is kept for this session only."
     }
 }
 
@@ -440,4 +634,5 @@ function Unregister-SecretVault {
     param([string] $VaultName, [hashtable] $AdditionalParameters)
 
     $script:VaultPasswords.Remove($VaultName)
+    if ($AdditionalParameters -and $AdditionalParameters['PasswordCache']) { Remove-PasswordCache $VaultName }
 }

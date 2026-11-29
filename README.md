@@ -58,6 +58,11 @@ Register-SecretVault -Name typed -ModuleName $module -VaultParameters @{
 }
 Unlock-SecretVault -Name typed      # prompts for the password
 
+# password typed once every 8 hours, across sessions (see "Password cache")
+Register-SecretVault -Name cached -ModuleName $module -VaultParameters @{
+    Path = '~\Documents\cached.kdbx'; PasswordCache = '8h'
+}
+
 Test-SecretVault -Name personal
 ```
 
@@ -68,6 +73,7 @@ Test-SecretVault -Name personal
 | `PasswordFile`    | File whose **first line** is the database password. |
 | `YubiKey`         | Challenge-response slot: `"2"` or `"2:12345678"`. |
 | `RequirePassword` | `$true` if the database has a password but no `PasswordFile`. Run `Unlock-SecretVault` once per session to supply it. |
+| `PasswordCache`   | Opt-in. How long `Unlock-SecretVault` keeps the password in the OS keystore for later sessions: `'30m'`, `'8h'`, `'1d'` or `'08:00:00'`. Implies `RequirePassword`. See [Password cache](#password-cache). |
 | `Group`           | Group that holds the secrets. Default `SecretManagement`. `''` means the whole database. |
 | `CliPath`         | Path to `keepassxc-cli`, if it isn't found automatically. |
 
@@ -77,6 +83,34 @@ Paths may use `~` and environment variables, and they must be absolute; keep key
 The CLI's "touch your YubiKey" prompt only shows once the command has finished. So for YubiKey vaults the
 module prints its own hint before each call, and you tap a key that needs touch when it
 flashes. Keys with the same slot-2 secret can stand in for each other unless you pin a serial.
+
+### Password cache
+
+By default the password you give `Unlock-SecretVault` lives in that PowerShell session and nowhere else.
+With `PasswordCache` set, a successful unlock also stores it in your user account's keystore, and later
+sessions use it until the time is up. After that the vault is locked again.
+
+| OS      | Where the password goes |
+| ------- | ----------------------- |
+| Windows | A DPAPI-protected file in `%LOCALAPPDATA%\SecretManagement.KeePassXC` |
+| macOS   | The login Keychain, through `security` |
+| Linux   | The Secret Service (GNOME Keyring, KWallet), through `secret-tool` |
+
+The password goes to those tools on stdin, like everything else. If there is no keystore, as on a Linux
+machine without a desktop session or without `secret-tool`, the unlock still works and warns that the
+password is kept for the session only.
+
+- The time runs from the unlock and does not extend with use. The session that ran the unlock keeps the
+  password until it ends, as it does without the cache.
+- The time limit is enforced by this module when it reads the entry. It does not stop other software
+  running as you from reading the keystore, so anything that can act as your user account can open the
+  database for as long as the entry exists. With a key file on the same disk, that is the whole key.
+- To lock early, give `Unlock-SecretVault` a wrong password: a failed unlock deletes the cached one.
+  `Unregister-SecretVault` deletes it too.
+- Add `-Verbose` to any command to see when the cached password is used and when it expires, for example
+  `Test-SecretVault -Name cached -Verbose`.
+- If the database password changes, run `Unlock-SecretVault` again to replace the cached one.
+- Only Windows is covered by the tests so far. The macOS and Linux backends have not been run.
 
 ## Use
 
@@ -164,7 +198,8 @@ databases protected with test-only passwords. Their auth combinations and seeded
 Each test opens a temp copy, so the committed files never change. Every fixture holds the same seeded
 entries: one of each type in the format above, two hand-made entries without a marker, and one entry
 outside the `SecretManagement` group. Reading those entries checks that the on-disk format stays stable.
-The suite also builds a fresh database with `db-create`.
+The suite also builds a fresh database with `db-create`. The `PasswordCache` tests start a second `pwsh`
+to act as a later session, and are skipped when the OS has no keystore.
 
 To rebuild the CLI-made fixtures, run `./tests/fixtures/New-Fixtures.ps1 -Force`.
 
