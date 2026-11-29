@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.0
+
+No changes to the module itself. This release is the first built and published by CI.
+
+- Tests run on Windows, macOS and Linux on every push to `main` and on pull requests.
+- Tagged versions are built, smoke-tested, released on GitHub with the package zip, and published to the
+  PowerShell Gallery by the release workflow.
+
 ## 0.1.0
 
 First release.

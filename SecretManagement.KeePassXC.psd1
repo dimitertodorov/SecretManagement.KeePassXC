@@ -1,5 +1,5 @@
 @{
-    ModuleVersion        = '0.1.0'
+    ModuleVersion        = '0.2.0'
     GUID                 = '6b0c8f3e-2a51-4d7e-9c4b-8f1e3a7d5c21'
     Author               = 'Dimiter Todorov'
     Copyright            = '(c) Dimiter Todorov. All rights reserved.'
