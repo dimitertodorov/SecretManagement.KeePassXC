@@ -3,3 +3,4 @@ Thumbs.db
 *.kdbx.lock
 .~lock.*
 testResults.xml
+out/

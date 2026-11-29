@@ -185,7 +185,7 @@ function Invoke-KeystoreTool([string] $Exe, [string[]] $Arguments, [string] $Std
         $proc.StandardInput.Close()
         # A keystore with no session to talk to can wait for a prompt nobody will see.
         if (-not $proc.WaitForExit(15000)) {
-            try { $proc.Kill() } catch { }
+            try { $proc.Kill() } catch { Write-Verbose "Could not stop $([IO.Path]::GetFileName($Exe)): $($_.Exception.Message)" }
             return [pscustomobject]@{ ExitCode = -1; Out = '' }
         }
         [pscustomobject]@{ ExitCode = $proc.ExitCode; Out = $outTask.Result }
@@ -272,7 +272,11 @@ function Read-PasswordCache($Cfg, [switch] $Quiet) {
 }
 
 # Stores the password and reads it back. $false means the keystore did not keep it.
-function Save-PasswordCache($Cfg, [string] $Password) {
+function Save-PasswordCache {
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSAvoidUsingPlainTextForPassword', 'Password',
+        Justification = 'The keystore entry holds the password as text inside the protected blob.')]
+    param($Cfg, [string] $Password)
+
     try {
         $backend = Get-CacheBackend
         if (-not $backend) { return $false }
@@ -297,6 +301,10 @@ function Save-PasswordCache($Cfg, [string] $Password) {
 # Runs one keepassxc-cli command. Stdin gets the database password (when there is one) and then
 # each line of -EntryInput, matching the order of the CLI's prompts.
 function Invoke-KpCli {
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSAvoidUsingWriteHost', '',
+        Justification = 'The YubiKey hint must reach the screen even when the caller captures output.')]
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSAvoidUsingPlainTextForPassword', 'Password',
+        Justification = 'keepassxc-cli reads the password as text on stdin.')]
     param(
         $Cfg,
         [string] $Command,
@@ -366,7 +374,7 @@ function Get-EntryPath($Cfg, [string] $Name) {
     if ($Cfg.Group) { "$($Cfg.Group)/$Name" } else { $Name }
 }
 
-function Get-TypeFromNotes([string] $Notes, [string] $UserName) {
+function Get-TypeFromNote([string] $Notes, [string] $UserName) {
     if ($Notes -match "(?m)^$([regex]::Escape($script:TypeMarker)):\s*(\w+)\s*$") {
         $t = $Matches[1]
         if ($t -in 'String', 'SecureString', 'PSCredential', 'ByteArray', 'Hashtable') { return $t }
@@ -432,12 +440,12 @@ function ConvertFrom-KdbxTime([string] $Text) {
             return [datetime]::new(1, 1, 1, 0, 0, 0, [DateTimeKind]::Utc).AddSeconds([BitConverter]::ToInt64($bytes, 0))
         }
     }
-    catch { }
+    catch { Write-Debug "Not a KDBX time: '$Text'" }
     $null
 }
 
 # Turns a secret into the entry fields keepassxc-cli will store.
-function ConvertTo-EntryFields($Secret) {
+function ConvertTo-EntryField($Secret) {
     $s = $Secret
     if ($s -is [psobject] -and $s -isnot [pscredential]) { $s = $s.psobject.BaseObject }
     $f =
@@ -475,7 +483,7 @@ function Get-Secret {
     $pw    = if ($lines.Count -gt 1) { $lines[1] } else { '' }
     $notes = if ($lines.Count -gt 2) { $lines[2..($lines.Count - 1)] -join "`n" } else { '' }
 
-    switch (Get-TypeFromNotes $notes $user) {
+    switch (Get-TypeFromNote $notes $user) {
         'String'       { $pw }
         'SecureString' { ConvertTo-Secure $pw }
         'PSCredential' { [pscredential]::new($user, (ConvertTo-Secure $pw)) }
@@ -491,7 +499,7 @@ function Set-Secret {
     if ($Metadata -and $Metadata.Count) { throw 'This vault does not support secret metadata.' }
     $cfg   = Get-VaultConfig $VaultName $AdditionalParameters
     $entry = Get-EntryPath $cfg $Name
-    $f     = ConvertTo-EntryFields $Secret
+    $f     = ConvertTo-EntryField $Secret
 
     $opts = @('--password-prompt', '--notes', "$($script:TypeMarker): $($f.Type)")
     if ($f.Type -eq 'PSCredential') { $opts += '--username', $f.UserName }
@@ -603,7 +611,7 @@ function Get-SecretInfo {
 
         [Microsoft.PowerShell.SecretManagement.SecretInformation]::new(
             $i.Name,
-            [Microsoft.PowerShell.SecretManagement.SecretType](Get-TypeFromNotes $i.Notes $i.UserName),
+            [Microsoft.PowerShell.SecretManagement.SecretType](Get-TypeFromNote $i.Notes $i.UserName),
             $VaultName,
             [Collections.ObjectModel.ReadOnlyDictionary[string, object]]::new($meta))
     }

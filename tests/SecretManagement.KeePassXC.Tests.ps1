@@ -13,8 +13,9 @@
         password-only   password, both from a PasswordFile and from Unlock-SecretVault
     Plus a root-group vault, and a database freshly made with keepassxc-cli db-create.
 
-    The password-yubikey fixture runs only when it exists and $env:KPXC_TEST_YUBIKEY is set,
-    to "1" (use the manifest's slot) or to a slot such as "2:12345678". A key must be plugged in.
+    The password-yubikey fixture runs only when it exists and $env:KPXC_TEST_YUBIKEY is set, to a
+    slot such as "2" or "2:12345678", or to any other value to use the manifest's slot. A key must
+    be plugged in.
 
 .EXAMPLE
     Invoke-Pester ./tests -Output Detailed

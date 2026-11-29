@@ -20,6 +20,8 @@
             Tags       = @('SecretManagement', 'KeePassXC', 'KeePass', 'Secrets', 'SecretVault')
             LicenseUri = 'https://github.com/dimitertodorov/SecretManagement.KeePassXC/blob/main/LICENSE'
             ProjectUri = 'https://github.com/dimitertodorov/SecretManagement.KeePassXC'
+            # Build.ps1 replaces this with the CHANGELOG.md section for ModuleVersion in the package.
+            ReleaseNotes = 'See https://github.com/dimitertodorov/SecretManagement.KeePassXC/blob/main/CHANGELOG.md'
         }
     }
 }

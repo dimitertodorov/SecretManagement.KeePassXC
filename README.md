@@ -6,16 +6,17 @@ YubiKey challenge-response.
 
 - Passwords never go on a command line. The database password and the secret value go to
   `keepassxc-cli` on stdin. Only the entry path, the user name and a type marker are passed as arguments.
-- There are no extra dependencies beyond KeePassXC (2.7+) and PowerShell 7.2+. It runs on Windows, macOS and Linux.
+- It needs only KeePassXC (2.7+) and PowerShell 7.2+, and runs on Windows, macOS and Linux. The optional
+  [password cache](#password-cache) uses the OS keystore, which on Linux means `secret-tool`.
 
 ## Install
 
 ```powershell
-Install-PSResource Microsoft.PowerShell.SecretManagement -Repository PSGallery -Scope CurrentUser
+Install-PSResource SecretManagement.KeePassXC -Repository PSGallery -Scope CurrentUser
 ```
 
-The vault module needs no install step. `Register-SecretVault` points at this folder. If you'd rather register
-by name, copy the folder into a `$env:PSModulePath` directory.
+This also installs `Microsoft.PowerShell.SecretManagement`. To run from a clone instead, give
+`Register-SecretVault` the path of the clone in place of the module name.
 
 The module looks for `keepassxc-cli` on `PATH` first, then in these install locations:
 
@@ -30,7 +31,7 @@ To use a different copy, set the `CliPath` vault parameter.
 ## Register
 
 ```powershell
-$module = 'C:\src\SecretManagement.KeePassXC'   # this folder, or just the name once it's on PSModulePath
+$module = 'SecretManagement.KeePassXC'   # or the path of a clone
 
 # key file + password file
 Register-SecretVault -Name work -ModuleName $module -VaultParameters @{
@@ -77,8 +78,9 @@ Test-SecretVault -Name personal
 | `Group`           | Group that holds the secrets. Default `SecretManagement`. `''` means the whole database. |
 | `CliPath`         | Path to `keepassxc-cli`, if it isn't found automatically. |
 
-Paths may use `~` and environment variables, and they must be absolute; keep key and password files somewhere only you can read. Without `PasswordFile`,
-`RequirePassword` or an unlocked password, the module passes `--no-password`.
+Paths may use `~` and environment variables, and they must be absolute. Keep key and password files
+somewhere only you can read. Without `PasswordFile`, `RequirePassword`, `PasswordCache` or an unlocked
+password, the module passes `--no-password`.
 
 The CLI's "touch your YubiKey" prompt only shows once the command has finished. So for YubiKey vaults the
 module prints its own hint before each call, and you tap a key that needs touch when it
@@ -217,6 +219,28 @@ $env:KPXC_TEST_YUBIKEY = '2'; Invoke-Pester ./tests -Output Detailed
 
 The tests register vaults under random `KpxcTest*` names and unregister them afterwards. Your default vault
 is left unchanged.
+
+## Releasing
+
+Releases are published from a local machine with [`Build.ps1`](Build.ps1), not from CI.
+
+```powershell
+./Build.ps1                                   # dry run: checks, tests, package, install test
+./Build.ps1 -Publish -ApiKeyVault <vault>     # publish to PSGallery, then tag v<version>
+```
+
+The dry run changes nothing outside `./out` and a temp folder. It checks that the two manifests agree on the
+version and that `CHANGELOG.md` has a section for it, runs the tests and PSScriptAnalyzer (when installed),
+stages the package without tests or fixtures, and installs it from a throwaway local repository to open a
+fixture database by module name.
+
+`-Publish` also requires a clean tree on `main` that matches `origin/main`, a version that isn't on the
+gallery or tagged yet, and passing tests. It asks before publishing, reads the API key with
+`Get-Secret -Name PSGalleryApiKey` (`-ApiKeySecret` and `-ApiKeyVault` change where from), and tags the
+commit locally. Push the tag yourself with `git push origin v<version>`.
+
+To release: bump `ModuleVersion` in both manifests, add a `## <version>` section to `CHANGELOG.md`, commit
+and push, then run the two commands above.
 
 ## License
 
