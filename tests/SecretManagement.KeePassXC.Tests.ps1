@@ -358,9 +358,15 @@ Describe 'Locked and wrong credentials' {
 Describe 'PasswordCache' -Skip:(-not $HasKeystore) {
     BeforeAll {
         # A new pwsh process stands in for "a later session": it has no unlocked password of its own.
+        # Both ends use UTF-8, or a console on a legacy code page (437, 1252) mangles non-ASCII values.
         function Invoke-NewSession([string] $Command) {
             $exe = (Get-Process -Id $PID).Path
-            $out = & $exe -NoProfile -NonInteractive -Command $Command 2>$null
+            $saved = [Console]::OutputEncoding
+            try {
+                [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+                $out = & $exe -NoProfile -NonInteractive -Command "[Console]::OutputEncoding = [Text.UTF8Encoding]::new(`$false); $Command" 2>$null
+            }
+            finally { [Console]::OutputEncoding = $saved }
             [string](@($out) | Select-Object -Last 1)
         }
         function Test-InNewSession([string] $Vault) {
