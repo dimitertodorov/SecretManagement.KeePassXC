@@ -1,0 +1,4 @@
+# Fixture credentials must stay byte-for-byte as generated.
+*.kdbx binary
+*.keyx -text
+*.pw   -text

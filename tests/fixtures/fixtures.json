@@ -1,0 +1,29 @@
+{
+  "_comment": "TEST FIXTURES ONLY. These passwords and key files protect throwaway test databases and nothing else.",
+
+  "vaults": [
+    { "name": "key-password",     "keyFile": true,  "password": "fixture-kp-Pässwörd €1" },
+    { "name": "key-only",         "keyFile": true,  "password": null },
+    { "name": "password-only",    "keyFile": false, "password": "fixture-p-pw" },
+    { "name": "password-yubikey", "keyFile": false, "password": "fixture-yk-pw", "yubikey": "2", "manual": true }
+  ],
+
+  "group": "SecretManagement",
+
+  "entries": [
+    { "name": "string",            "type": "String",       "password": "plain wörd €$`\"'<>&|; x" },
+    { "name": "secure",            "type": "SecureString", "password": "s3cure!" },
+    { "name": "empty",             "type": "String",       "password": "" },
+    { "name": "cred",              "type": "PSCredential", "username": "DOMAIN\\alice", "password": "cr3d-pw" },
+    { "name": "bytes",             "type": "ByteArray",    "password": "AAECA/z9/v8=" },
+    { "name": "table",             "type": "Hashtable",
+      "password": "{\"user\":\"svc\",\"port\":5432,\"enabled\":true,\"note\":\"two\\nlines\",\"token\":{\"$type\":\"SecureString\",\"value\":\"tok-123\"},\"login\":{\"$type\":\"PSCredential\",\"username\":\"db\",\"password\":\"db-pw\"},\"blob\":{\"$type\":\"ByteArray\",\"value\":\"AQID\"}}" },
+    { "name": "apps/prod/token",   "type": "String",       "password": "nested-value" },
+    { "name": "handmade-cred",     "type": null,           "username": "carol", "password": "hand-pw", "expect": "PSCredential" },
+    { "name": "handmade-pw",       "type": null,           "password": "only-pw", "expect": "SecureString" }
+  ],
+
+  "outside": [
+    { "path": "Other/not-a-secret", "password": "outside-the-group" }
+  ]
+}
